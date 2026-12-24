@@ -1,0 +1,85 @@
+<!doctype html><html lang="ro"><head><meta charset="utf-8"><title>Facultate</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<meta name="theme-color" content="#1b4f8c"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png">
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:24px 16px;background:#1b4f8c linear-gradient(#ffffff1c 1px,#0000 1px) 0 0/22px 22px;background-image:linear-gradient(#ffffff1c 1px,#0000 1px),linear-gradient(90deg,#ffffff1c 1px,#0000 1px);color:#fff;font:17px/1.5 system-ui,Roboto,"Segoe UI",sans-serif}
+main{width:100%;max-width:360px} h1{font-size:2.3rem;line-height:1.05;margin:0 0 .6em}
+label{font-weight:600} #parola{display:block;width:100%;font:inherit;min-height:48px;margin:.35em 0 .3em;padding:.5em .8em;border:0;border-radius:10px;background:#fff;color:#1d2129}
+.arata{display:flex;align-items:center;gap:.6em;min-height:44px;font-weight:400} .arata input{width:20px;height:20px;margin:0;accent-color:#ffc940}
+button{font:inherit;font-weight:600;width:100%;min-height:48px;margin-top:.5em;border:0;border-radius:10px;background:#ffc940;color:#1d2129;cursor:pointer;touch-action:manipulation} button:disabled{opacity:.7;cursor:default}
+:focus-visible{outline:3px solid #ffc940;outline-offset:3px} button:focus-visible{outline-color:#fff}
+#mesaj{min-height:3em;margin:.8em 0 0} [hidden]{display:none!important}
+</style></head><body><main><h1>Facultate</h1>
+<form id="intra" hidden><label for="parola">Parola</label>
+<input id="parola" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" aria-describedby="mesaj" required>
+<label class="arata"><input id="arata" type="checkbox">Arată parola</label><button>Deschide lecțiile</button></form>
+<p id="mesaj" role="status"></p></main>
+<noscript><p>Deschide pagina cu Chrome.</p></noscript>
+<script type="module">
+// lectii.bin = sare (16 octeți) + iv (12) + aplicația întreagă, comprimată și încuiată (vezi workflows/publica-telefon.mjs)
+const formular = document.getElementById("intra"), camp = document.getElementById("parola"), mesaj = document.getElementById("mesaj"), buton = formular.querySelector("button");
+navigator.serviceWorker?.register("sw.js");
+
+// cheia rămâne în telefon, ca parola să fie scrisă o singură dată; parola nu se păstrează
+const depozit = (mod, treaba) => new Promise((gata, eroare) => {
+  const cerere = indexedDB.open("facultate", 1);
+  cerere.onupgradeneeded = () => cerere.result.createObjectStore("chei");
+  cerere.onerror = () => eroare(cerere.error);
+  cerere.onsuccess = () => {
+    const r = treaba(cerere.result.transaction("chei", mod).objectStore("chei"));
+    r.onsuccess = () => gata(r.result);
+    r.onerror = () => eroare(r.error);
+  };
+});
+
+const incarca = async () => {
+  const r = await fetch("lectii.bin");
+  if (!r.ok) throw new Error(r.status);
+  return new Uint8Array(await r.arrayBuffer());
+};
+const descuie = async (date, cheie) => {
+  const clar = await crypto.subtle.decrypt({ name: "AES-GCM", iv: date.subarray(16, 28) }, cheie, date.subarray(28));
+  return new Response(new Blob([clar]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+};
+const deschide = pagina => { document.open(); document.write(pagina); document.close(); };
+const FARA_NET = "Lecțiile nu s-au încărcat. Verifică internetul și încearcă din nou.";
+
+formular.addEventListener("submit", async ev => {
+  ev.preventDefault();
+  if (buton.disabled) return;
+  buton.disabled = true;
+  mesaj.textContent = "Se deschide…";
+  let date, pagina;
+  try {
+    date = await incarca();
+  } catch {
+    mesaj.textContent = FARA_NET;
+    buton.disabled = false;
+    return;
+  }
+  try {
+    const baza = await crypto.subtle.importKey("raw", new TextEncoder().encode(camp.value.normalize("NFC").trim()), "PBKDF2", false, ["deriveKey"]);
+    const cheie = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: date.subarray(0, 16), iterations: 600000 }, baza, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    pagina = await descuie(date, cheie);
+    await depozit("readwrite", d => d.put(cheie, "cheie")).catch(() => {}); // fără depozit, parola se cere data viitoare
+    await navigator.storage?.persist?.().catch(() => {}); // telefonul să nu șteargă lecțiile când rămâne fără spațiu
+  } catch {
+    mesaj.textContent = "Parola nu este bună. Verifică literele mari și mici.";
+    buton.disabled = false;
+    camp.focus();
+    return;
+  }
+  deschide(pagina);
+});
+document.getElementById("arata").addEventListener("change", ev => { camp.type = ev.target.checked ? "text" : "password"; });
+
+let pagina;
+try {
+  const cheie = await depozit("readonly", d => d.get("cheie"));
+  if (cheie) pagina = await descuie(await incarca(), cheie);
+} catch { /* cheie veche sau fără internet: rămâne ecranul de parolă */ }
+if (pagina) deschide(pagina);
+else formular.hidden = false;
+</script></body></html>
